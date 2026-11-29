@@ -7,6 +7,7 @@ import math
 from defusedxml import ElementTree
 import gpxpy
 from magnetic_north import SPACING_OPTIONS_M, ground_meters_per_tile
+from mgrs_grid import SPACING_OPTIONS_M as MGRS_SPACING_OPTIONS_M, MIN_LATITUDE as MGRS_MIN_LATITUDE, MAX_LATITUDE as MGRS_MAX_LATITUDE
 
 ZOOM_LEVEL = 15
 TARGET_WIDTH, TARGET_HEIGHT = 3508, 2480
@@ -58,6 +59,8 @@ class Settings:
     page_margin_mm: float = 5.0
     draw_magnetic_north: bool = True
     magnetic_spacing_m: int = 1000
+    draw_mgrs_grid: bool = False
+    mgrs_spacing_m: int = 1000
 
 
 @dataclass(frozen=True)
@@ -99,6 +102,10 @@ def validate_settings(settings):
         raise GPX2MapError('磁北線の表示はONまたはOFFで指定してください。')
     if settings.magnetic_spacing_m not in SPACING_OPTIONS_M:
         raise GPX2MapError('磁北線の間隔は500m、1km、2kmから選択してください。')
+    if not isinstance(settings.draw_mgrs_grid, bool):
+        raise GPX2MapError('MGRSグリッドの表示はONまたはOFFで指定してください。')
+    if type(settings.mgrs_spacing_m) is not int or settings.mgrs_spacing_m not in MGRS_SPACING_OPTIONS_M:
+        raise GPX2MapError('MGRSグリッドの間隔は100m、1km、10kmから選択してください。')
 
 
 def validate_coordinate(lat, lon):
@@ -293,8 +300,10 @@ def tile_bounds(gx, gy, width, height):
 
 
 def plan_pdf(gpx_data, map_type='std', scale_factor=1.0, overlap=0.5, page_margin_mm=5.0,
-             draw_magnetic_north=True, *, magnetic_spacing_m=1000, document=None, limits=DEFAULT_LIMITS):
-    settings = Settings(map_type, scale_factor, overlap, page_margin_mm, draw_magnetic_north, magnetic_spacing_m)
+             draw_magnetic_north=True, *, magnetic_spacing_m=1000, draw_mgrs_grid=False,
+             mgrs_spacing_m=1000, document=None, limits=DEFAULT_LIMITS):
+    settings = Settings(map_type, scale_factor, overlap, page_margin_mm, draw_magnetic_north,
+                        magnetic_spacing_m, draw_mgrs_grid, mgrs_spacing_m)
     validate_settings(settings)
     if document is None:
         document = inspect_gpx(gpx_data, limits)
@@ -311,6 +320,8 @@ def plan_pdf(gpx_data, map_type='std', scale_factor=1.0, overlap=0.5, page_margi
         if len(tiles) > limits.tiles:
             raise ResourceLimitError(f'取得量が上限の{limits.tiles}タイルを超えます。対象区間を分けてください。')
     latitudes = [tile_to_latlon(0, y)[0] for _, gy in grids for y in (gy, gy + height)]
+    if draw_mgrs_grid and (min(latitudes) < MGRS_MIN_LATITUDE or max(latitudes) > MGRS_MAX_LATITUDE):
+        raise GPX2MapError('MGRSグリッドは地図全体が南緯80度〜北緯84度の範囲で利用できます。極域のUPSには対応していません。')
     scale_error = max(abs(math.cos(math.radians(lat)) / math.cos(math.radians(reference_lat)) - 1) for lat in latitudes)
     if scale_error > 0.01:
         raise ResourceLimitError('南北の範囲が広く、縮尺の誤差が1%を超えます。対象区間を分けてください。')

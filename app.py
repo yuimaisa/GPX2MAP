@@ -8,6 +8,7 @@ from gpx2map import build_layout_preview, generate_output
 from map_plan import DEFAULT_LIMITS, GPX2MapError, inspect_gpx, plan_pdf
 from tile_store import TileDownloadError
 from magnetic_north import MagneticNorthError, SPACING_OPTIONS_M
+from mgrs_grid import SPACING_OPTIONS_M as MGRS_SPACING_OPTIONS_M
 
 st.set_page_config(page_title='GPX2MAP | 印刷用の地図を作成', layout='centered')
 
@@ -135,7 +136,7 @@ with st.container(border=True):
             )
         st.caption(f'地図上の1cmが、実際の{scale_denominator / 100:,.0f}mに相当します。')
     scale_factor = 25000.0 / scale_denominator
-    with st.expander('詳細設定（余白・ページの重なり・磁北線）'):
+    with st.expander('詳細設定（余白・ページの重なり・磁北線・MGRS）'):
         page_margin = st.slider(
             '印刷用の余白（mm）', min_value=0.0, max_value=20.0, value=5.0, step=1.0,
             help='四辺に設ける余白です。コンビニなどで印刷するときは5mmを目安にしてください。',
@@ -158,16 +159,32 @@ with st.container(border=True):
                 key='magnetic_spacing_select', on_change=reset_generation_state,
                 disabled=st.session_state.generating,
             )
+        draw_mgrs_grid = st.checkbox(
+            'MGRSグリッドを表示する', value=False, key='draw_mgrs_grid_check',
+            on_change=reset_generation_state, disabled=st.session_state.generating,
+            help='WGS84のUTM座標に基づくグリッドとMGRS参照をPDFに追加します。磁北線と併用できます。',
+        )
+        mgrs_spacing_m = 1000
+        if draw_mgrs_grid:
+            mgrs_spacing_m = st.selectbox(
+                'MGRSグリッドの間隔', MGRS_SPACING_OPTIONS_M, index=1,
+                format_func=lambda value: {100: '100m', 1000: '1km', 10000: '10km'}[value],
+                key='mgrs_spacing_select', on_change=reset_generation_state,
+                disabled=st.session_state.generating,
+            )
+            st.caption('PDFの交点にMGRS参照を表示します。細かい間隔では、参照ラベルを間引いて表示します。')
     overlap = OVERLAP_OPTIONS[overlap_choice]
 
 plan, plan_error = None, None
 if document is not None:
     try:
-        plan_key = (document.digest, map_type, scale_factor, overlap, page_margin, draw_magnetic_north, magnetic_spacing_m)
+        plan_key = (document.digest, map_type, scale_factor, overlap, page_margin, draw_magnetic_north,
+                    magnetic_spacing_m, draw_mgrs_grid, mgrs_spacing_m)
         if st.session_state.plan_key != plan_key:
             st.session_state.generation_plan = plan_pdf(
                 gpx_data, map_type, scale_factor, overlap, page_margin, draw_magnetic_north,
-                magnetic_spacing_m=magnetic_spacing_m, document=document, limits=DEFAULT_LIMITS,
+                magnetic_spacing_m=magnetic_spacing_m, draw_mgrs_grid=draw_mgrs_grid,
+                mgrs_spacing_m=mgrs_spacing_m, document=document, limits=DEFAULT_LIMITS,
             )
             st.session_state.plan_key = plan_key
         plan = st.session_state.generation_plan
@@ -227,6 +244,7 @@ with st.container(border=True):
                 with generate_output(
                     gpx_data, map_type, scale_factor, overlap, page_margin, draw_magnetic_north,
                     magnetic_spacing_m=magnetic_spacing_m,
+                    draw_mgrs_grid=draw_mgrs_grid, mgrs_spacing_m=mgrs_spacing_m,
                     progress_callback=on_progress, plan=plan, limits=plan.limits,
                 ) as output:
                     st.session_state.pdf_filename = f'{name}_map{".zip" if output.is_zip else ".pdf"}'

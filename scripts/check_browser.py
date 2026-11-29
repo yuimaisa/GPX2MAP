@@ -22,6 +22,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--live', action='store_true', help='Use the actual app and real GSI requests')
     parser.add_argument('--split', action='store_true', help='Exercise ZIP downloads with a smaller PDF limit')
+    parser.add_argument('--mgrs', action='store_true', help='Enable MGRS grids before generating the PDF')
     parser.add_argument('--base-path', default='', help='Exercise serving under a URL prefix')
     args = parser.parse_args()
     if args.live and args.split:
@@ -34,6 +35,8 @@ def main():
     url = f'http://127.0.0.1:{port}' + (f'/{args.base_path.strip("/")}' if args.base_path else '')
     app = ROOT / ('app.py' if args.live else 'tests/browser_app.py')
     suffix = '-live' if args.live else '-split' if args.split else ''
+    if args.mgrs:
+        suffix += '-mgrs'
     log_path = output / f'browser{suffix}.log'
     with log_path.open('w') as log:
         environment = os.environ.copy()
@@ -79,6 +82,14 @@ def main():
                     expected_pages = 1 if args.live else 2
                     uploader.set_input_files(str(ROOT / 'tests/fixtures' / fixture))
                     page.get_by_text(f'{expected_pages}ページ', exact=True).wait_for()
+                    if args.mgrs:
+                        details = page.get_by_text('詳細設定（余白・ページの重なり・磁北線・MGRS）', exact=True)
+                        details.evaluate('(element) => element.scrollIntoView({block: "center"})')
+                        details.click()
+                        toggle = page.get_by_text('MGRSグリッドを表示する', exact=True)
+                        toggle.evaluate('(element) => element.scrollIntoView({block: "center"})')
+                        toggle.click()
+                        page.get_by_text('MGRSグリッドの間隔', exact=True).wait_for()
                     button.click()
                     extension = 'zip' if args.split else 'pdf'
                     download = page.frame_locator('iframe[title="download_component.files"]').get_by_role(
@@ -121,7 +132,8 @@ def main():
                     page.screenshot(path=str(output / f'{name}{suffix}-top.png'), full_page=True)
                     assert not errors, errors
                     results.append({'viewport': name, 'width': width, 'pdf_pages': pages, 'format': extension,
-                                    'horizontal_overflow': False, 'page_errors': len(errors), 'live_tiles': args.live})
+                                    'horizontal_overflow': False, 'page_errors': len(errors), 'live_tiles': args.live,
+                                    'mgrs_grid': args.mgrs})
                     context.close()
                 browser.close()
             print(json.dumps(results, ensure_ascii=False))
