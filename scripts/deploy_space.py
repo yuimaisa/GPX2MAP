@@ -13,6 +13,7 @@ DEPLOY_FILES = (
     'gpx2map.py',
     'map_plan.py',
     'magnetic_north.py',
+    'mgrs_grid.py',
     'tile_store.py',
     'pdf_output.py',
     'download_component.py',

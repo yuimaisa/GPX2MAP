@@ -23,6 +23,7 @@ from map_plan import (
 from tile_store import MAP_URLS, TileDownloadError, download_tile
 from pdf_output import PDFOutput, PDFPacker
 from magnetic_north import MagneticGrid, MagneticNorthError, SPACING_OPTIONS_M, calculate_declination
+from mgrs_grid import MGRSGrid, SPACING_OPTIONS_M as MGRS_SPACING_OPTIONS_M
 
 # One render at a time per server process; sessions keep their own immutable plan.
 _RENDER_SLOT = threading.BoundedSemaphore(1)
@@ -89,6 +90,57 @@ def draw_magnetic_lines(image, magnetic_grid, grid_x, grid_y, page_w_tiles, page
         for segment in magnetic_grid.segments(grid_x, grid_y, page_w_tiles, page_h_tiles, image.size):
             draw.line(segment, fill=(65, 100, 145, 80), width=2)
         image.alpha_composite(overlay)
+
+
+def draw_mgrs_lines(image, mgrs_grid, grid_x, grid_y, page_w_tiles, page_h_tiles):
+    """Draw projected MGRS lines and intersection references below GPX/legends."""
+    north, west = tile_to_latlon(grid_x, grid_y)
+    south, east = tile_to_latlon(grid_x + page_w_tiles, grid_y + page_h_tiles)
+    center_lat, center_lon = tile_to_latlon(grid_x + page_w_tiles / 2, grid_y + page_h_tiles / 2)
+    # At least ~180px between intersection labels, without dropping grid lines.
+    ground_width = page_w_tiles * 2 * math.pi * 6378137 * math.cos(math.radians(center_lat)) / 2**ZOOM_LEVEL
+    label_step = 1000
+    while label_step / ground_width * image.width < 180:
+        label_step *= 10
+    font = ImageFont.truetype(str(Path(__file__).parent / 'assets/NotoSansJP-Regular.otf'), 22)
+    def pixel(point):
+        tx, ty = latlon_to_tile(point[1], point[0])
+        return ((tx - grid_x) / page_w_tiles * image.width,
+                (ty - grid_y) / page_h_tiles * image.height)
+    labels = []
+    try:
+        with Image.new('RGBA', image.size, (0, 0, 0, 0)) as overlay:
+            draw = ImageDraw.Draw(overlay)
+            for kind, geometry, value in mgrs_grid.features((west, south, east, north), label_step):
+                if kind == 'line':
+                    draw.line(tuple(pixel(point) for point in geometry),
+                              fill=(70, 65, 60, 140 if value else 95), width=3 if value else 2)
+                else:
+                    labels.append((pixel(geometry), value))
+            image.alpha_composite(overlay)
+        draw = ImageDraw.Draw(image)
+        occupied = []
+        for (x, y), reference in labels:
+            position = (x + 5, y - 5)
+            box = draw.textbbox(position, reference, font=font, anchor='lb', stroke_width=2)
+            if box[0] < 0 or box[1] < 0 or box[2] >= image.width or box[3] >= image.height:
+                continue
+            if any(box[0] < b[2] + 8 and box[2] + 8 > b[0] and box[1] < b[3] + 8 and box[3] + 8 > b[1] for b in occupied):
+                continue
+            draw.ellipse((x - 3, y - 3, x + 3, y + 3), fill=(70, 65, 60, 255))
+            draw.text(position, reference, font=font, anchor='lb', fill=(70, 65, 60, 255),
+                      stroke_width=2, stroke_fill='white')
+            occupied.append(box)
+        spacing = f'{mgrs_grid.spacing_m // 1000}km' if mgrs_grid.spacing_m >= 1000 else f'{mgrs_grid.spacing_m}m'
+        legend = [f'MGRS / WGS84 / {spacing}', f'中央: {mgrs_grid.reference(center_lat, center_lon)}',
+                  '交点: 東距・北距の順']
+        width = max(draw.textlength(line, font=font) for line in legend)
+        left = image.width - width - 40
+        draw.rectangle((left, 20, image.width - 20, 130), fill='white', outline=(200, 200, 200))
+        for index, line in enumerate(legend):
+            draw.text((left + 10, 30 + index * 30), line, font=font, anchor='lt', fill=(70, 65, 60))
+    except Exception as error:
+        raise GPX2MapError(f'MGRSグリッドを描画できませんでした: {error}') from error
 
 
 def draw_track_and_credits(image, tracks_points, grid_x, grid_y, page_w_tiles, page_h_tiles, scale_factor=1.0, page_margin_mm=5.0, magnetic_info=None):
@@ -310,12 +362,14 @@ def build_layout_preview(plan, size=(720, 420)):
 
 def generate_output(gpx_data: bytes, map_type='std', scale_factor=1.0, overlap=0.5,
                     page_margin_mm=5.0, draw_magnetic_north=True, *, magnetic_spacing_m=1000, cache_dir=None,
-                    progress_callback=None, plan=None, limits=DEFAULT_LIMITS):
+                    draw_mgrs_grid=False, mgrs_spacing_m=1000, progress_callback=None, plan=None, limits=DEFAULT_LIMITS):
     """Return an owned disk-backed PDF or ZIP; callers must close the result."""
-    settings = Settings(map_type, scale_factor, overlap, page_margin_mm, draw_magnetic_north, magnetic_spacing_m)
+    settings = Settings(map_type, scale_factor, overlap, page_margin_mm, draw_magnetic_north,
+                        magnetic_spacing_m, draw_mgrs_grid, mgrs_spacing_m)
     if plan is None:
         plan = plan_pdf(gpx_data, map_type, scale_factor, overlap, page_margin_mm, draw_magnetic_north,
-                        magnetic_spacing_m=magnetic_spacing_m, limits=limits)
+                        magnetic_spacing_m=magnetic_spacing_m, draw_mgrs_grid=draw_mgrs_grid,
+                        mgrs_spacing_m=mgrs_spacing_m, limits=limits)
     elif (plan.settings != settings or plan.document.digest != hashlib.sha256(gpx_data).hexdigest()
           or plan.limits != limits):
         raise GPX2MapError('GPXまたは設定が変更されました。生成内容を確認してやり直してください。')
@@ -326,6 +380,7 @@ def generate_output(gpx_data: bytes, map_type='std', scale_factor=1.0, overlap=0
     magnetic_info = calculate_declination(*tile_to_latlon(center_x, center_y))
     magnetic_grid = (MagneticGrid(magnetic_info.degrees, center_x, center_y, plan.reference_latitude,
                                   magnetic_spacing_m, ZOOM_LEVEL) if draw_magnetic_north else None)
+    mgrs_grid = MGRSGrid(mgrs_spacing_m) if draw_mgrs_grid else None
     margin_px = round(page_margin_mm * 300 / 25.4)
     printable_size = (TARGET_WIDTH - 2 * margin_px, TARGET_HEIGHT - 2 * margin_px)
     prepared = set()
@@ -348,6 +403,8 @@ def generate_output(gpx_data: bytes, map_type='std', scale_factor=1.0, overlap=0
                                      target_size=printable_size, cache_dir=cache_dir, tile_callback=tile_ready) as printable:
                     if magnetic_grid is not None:
                         draw_magnetic_lines(printable, magnetic_grid, gx, gy, plan.page_w_tiles, plan.page_h_tiles)
+                    if mgrs_grid is not None:
+                        draw_mgrs_lines(printable, mgrs_grid, gx, gy, plan.page_w_tiles, plan.page_h_tiles)
                     draw_track_and_credits(printable, plan.document.segments, gx, gy, plan.page_w_tiles, plan.page_h_tiles,
                                            scale_factor, page_margin_mm, magnetic_info)
                     with Image.new('RGB', (TARGET_WIDTH, TARGET_HEIGHT), 'white') as page:
@@ -393,6 +450,8 @@ def main(argv=None):
     magnetic_flags.add_argument('--no-magnetic-north', dest='draw_magnetic_north', action='store_false', help='磁北線を非表示（偏角情報は表示）')
     parser.set_defaults(draw_magnetic_north=True)
     parser.add_argument('--magnetic-spacing', type=int, choices=SPACING_OPTIONS_M, default=1000, help='磁北線の地上間隔（m）')
+    parser.add_argument('--draw-mgrs-grid', action='store_true', help='MGRSグリッドを表示する（初期状態はOFF）')
+    parser.add_argument('--mgrs-spacing', type=int, choices=MGRS_SPACING_OPTIONS_M, default=1000, help='MGRSグリッドの間隔（m）')
     parser.add_argument('--cache-dir', help='公開タイルのキャッシュ保存先')
     args = parser.parse_args(argv)
     try:
@@ -402,7 +461,9 @@ def main(argv=None):
         with path.open('rb') as source:
             data = source.read(DEFAULT_LIMITS.input_bytes + 1)
         with generate_output(data, args.type, args.scale, args.margin, args.page_margin,
-                             args.draw_magnetic_north, magnetic_spacing_m=args.magnetic_spacing, cache_dir=args.cache_dir) as result:
+                             args.draw_magnetic_north, magnetic_spacing_m=args.magnetic_spacing,
+                             draw_mgrs_grid=args.draw_mgrs_grid, mgrs_spacing_m=args.mgrs_spacing,
+                             cache_dir=args.cache_dir) as result:
             output = Path(args.output)
             if result.is_zip:
                 output = output.with_suffix('.zip')

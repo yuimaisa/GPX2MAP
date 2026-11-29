@@ -6,3 +6,5 @@ streamlit==1.66.0
 reportlab==4.4.9
 defusedxml==0.7.1
 pygeomag==1.1.0
+pyproj==3.7.2
+mgrs==1.5.0
