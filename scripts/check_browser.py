@@ -22,7 +22,9 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--live', action='store_true', help='Use the actual app and real GSI requests')
     parser.add_argument('--split', action='store_true', help='Exercise ZIP downloads with a smaller PDF limit')
-    parser.add_argument('--mgrs', action='store_true', help='Enable MGRS grids before generating the PDF')
+    grids = parser.add_mutually_exclusive_group()
+    grids.add_argument('--latlon', action='store_true')
+    grids.add_argument('--mgrs', action='store_true', help='Enable MGRS grids before generating the PDF')
     parser.add_argument('--base-path', default='', help='Exercise serving under a URL prefix')
     args = parser.parse_args()
     if args.live and args.split:
@@ -37,6 +39,8 @@ def main():
     suffix = '-live' if args.live else '-split' if args.split else ''
     if args.mgrs:
         suffix += '-mgrs'
+    if args.latlon:
+        suffix += '-latlon'
     log_path = output / f'browser{suffix}.log'
     with log_path.open('w') as log:
         environment = os.environ.copy()
@@ -82,14 +86,14 @@ def main():
                     expected_pages = 1 if args.live else 2
                     uploader.set_input_files(str(ROOT / 'tests/fixtures' / fixture))
                     page.get_by_text(f'{expected_pages}ページ', exact=True).wait_for()
-                    if args.mgrs:
-                        details = page.get_by_text('詳細設定（余白・ページの重なり・磁北線・MGRS）', exact=True)
+                    if args.mgrs or args.latlon:
+                        details = page.get_by_text('詳細設定（余白・ページの重なり・磁北線・グリッド）', exact=True)
                         details.evaluate('(element) => element.scrollIntoView({block: "center"})')
                         details.click()
-                        toggle = page.get_by_text('MGRSグリッドを表示する', exact=True)
+                        toggle = page.get_by_text('MGRS' if args.mgrs else '緯度・経度', exact=True)
                         toggle.evaluate('(element) => element.scrollIntoView({block: "center"})')
                         toggle.click()
-                        page.get_by_text('MGRSグリッドの間隔', exact=True).wait_for()
+                        page.get_by_text('MGRSグリッドの間隔' if args.mgrs else '縮尺に合わせて間隔').wait_for()
                     button.click()
                     extension = 'zip' if args.split else 'pdf'
                     download = page.frame_locator('iframe[title="download_component.files"]').get_by_role(
@@ -133,7 +137,7 @@ def main():
                     assert not errors, errors
                     results.append({'viewport': name, 'width': width, 'pdf_pages': pages, 'format': extension,
                                     'horizontal_overflow': False, 'page_errors': len(errors), 'live_tiles': args.live,
-                                    'mgrs_grid': args.mgrs})
+                                    'mgrs_grid': args.mgrs, 'latlon_grid': args.latlon})
                     context.close()
                 browser.close()
             print(json.dumps(results, ensure_ascii=False))

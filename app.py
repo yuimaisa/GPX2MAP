@@ -136,7 +136,7 @@ with st.container(border=True):
             )
         st.caption(f'地図上の1cmが、実際の{scale_denominator / 100:,.0f}mに相当します。')
     scale_factor = 25000.0 / scale_denominator
-    with st.expander('詳細設定（余白・ページの重なり・磁北線・MGRS）'):
+    with st.expander('詳細設定（余白・ページの重なり・磁北線・グリッド）'):
         page_margin = st.slider(
             '印刷用の余白（mm）', min_value=0.0, max_value=20.0, value=5.0, step=1.0,
             help='四辺に設ける余白です。コンビニなどで印刷するときは5mmを目安にしてください。',
@@ -159,11 +159,14 @@ with st.container(border=True):
                 key='magnetic_spacing_select', on_change=reset_generation_state,
                 disabled=st.session_state.generating,
             )
-        draw_mgrs_grid = st.checkbox(
-            'MGRSグリッドを表示する', value=False, key='draw_mgrs_grid_check',
+        grid = st.radio(
+            'グリッド', ['なし', 'MGRS', '緯度・経度'], horizontal=True, key='grid_mode',
             on_change=reset_generation_state, disabled=st.session_state.generating,
-            help='WGS84のUTM座標に基づくグリッドとMGRS参照をPDFに追加します。磁北線と併用できます。',
         )
+        draw_mgrs_grid = grid == 'MGRS'
+        draw_latlon_grid = grid == '緯度・経度'
+        if draw_latlon_grid:
+            st.caption('縮尺に合わせて間隔を自動調整し、PDFの地図枠に緯度・経度を表示します。')
         mgrs_spacing_m = 1000
         if draw_mgrs_grid:
             mgrs_spacing_m = st.selectbox(
@@ -179,12 +182,12 @@ plan, plan_error = None, None
 if document is not None:
     try:
         plan_key = (document.digest, map_type, scale_factor, overlap, page_margin, draw_magnetic_north,
-                    magnetic_spacing_m, draw_mgrs_grid, mgrs_spacing_m)
+                    magnetic_spacing_m, draw_mgrs_grid, mgrs_spacing_m, draw_latlon_grid)
         if st.session_state.plan_key != plan_key:
             st.session_state.generation_plan = plan_pdf(
                 gpx_data, map_type, scale_factor, overlap, page_margin, draw_magnetic_north,
                 magnetic_spacing_m=magnetic_spacing_m, draw_mgrs_grid=draw_mgrs_grid,
-                mgrs_spacing_m=mgrs_spacing_m, document=document, limits=DEFAULT_LIMITS,
+                mgrs_spacing_m=mgrs_spacing_m, draw_latlon_grid=draw_latlon_grid, document=document, limits=DEFAULT_LIMITS,
             )
             st.session_state.plan_key = plan_key
         plan = st.session_state.generation_plan
@@ -244,7 +247,7 @@ with st.container(border=True):
                 with generate_output(
                     gpx_data, map_type, scale_factor, overlap, page_margin, draw_magnetic_north,
                     magnetic_spacing_m=magnetic_spacing_m,
-                    draw_mgrs_grid=draw_mgrs_grid, mgrs_spacing_m=mgrs_spacing_m,
+                    draw_mgrs_grid=draw_mgrs_grid, mgrs_spacing_m=mgrs_spacing_m, draw_latlon_grid=draw_latlon_grid,
                     progress_callback=on_progress, plan=plan, limits=plan.limits,
                 ) as output:
                     st.session_state.pdf_filename = f'{name}_map{".zip" if output.is_zip else ".pdf"}'

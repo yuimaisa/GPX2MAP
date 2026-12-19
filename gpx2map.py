@@ -92,6 +92,73 @@ def draw_magnetic_lines(image, magnetic_grid, grid_x, grid_y, page_w_tiles, page
         image.alpha_composite(overlay)
 
 
+def angular_step(seconds_per_pixel):
+    """Aim for at least 25 mm between lines at 300 dpi."""
+    return next(step for step in (1, 2, 5, 10, 15, 30, 60, 120, 300, 600, 900, 1800, 3600)
+                if step >= 300 * seconds_per_pixel)
+
+
+def coordinate_label(seconds, longitude):
+    positive, negative = 'EW' if longitude else 'NS'
+    degrees, rest = divmod(abs(seconds), 3600)
+    minutes, seconds_part = divmod(rest, 60)
+    suffix = f'{seconds_part:02d}″' if seconds_part else ''
+    return f'{degrees}°{minutes:02d}′{suffix}{positive if seconds >= 0 else negative}'
+
+
+def draw_latlon_lines(image, plan, gx, gy):
+    """Use integer arcseconds and a common reference latitude across sheets."""
+    width, height = plan.page_w_tiles, plan.page_h_tiles
+    north, west = tile_to_latlon(gx, gy)
+    south, east = tile_to_latlon(gx + width, gy + height)
+    arcsec_per_tile = 360 * 3600 / 2**ZOOM_LEVEL
+    cosine = math.cos(math.radians(plan.reference_latitude))
+    labels = []
+    with Image.new('RGBA', image.size) as overlay:
+        draw = ImageDraw.Draw(overlay)
+        for longitude, low, high, resolution in (
+            (True, west, east, arcsec_per_tile * width / image.width),
+            (False, south, north, arcsec_per_tile * cosine * height / image.height),
+        ):
+            step = angular_step(resolution)
+            start = math.ceil(low * 3600 / step) * step
+            for value in range(start, math.floor(high * 3600) + 1, step):
+                if longitude:
+                    x, _ = latlon_to_tile(0, value / 3600)
+                    pos = round((x - gx) * image.width / width)
+                    line = (pos, 0, pos, image.height)
+                else:
+                    _, y = latlon_to_tile(value / 3600, 0)
+                    pos = round((y - gy) * image.height / height)
+                    line = (0, pos, image.width, pos)
+                draw.line(line, fill=(15, 80, 118, 115), width=2)
+                labels.append((longitude, pos, coordinate_label(value, longitude)))
+        image.alpha_composite(overlay)
+    return labels
+
+
+def draw_frame_labels(page, labels, margin):
+    font = ImageFont.truetype(str(Path(__file__).parent / 'assets/NotoSansJP-Regular.otf'), 28)
+    # With narrow or zero margins, keep labels just inside the map frame.
+    inset = margin - 22 if margin >= 44 else margin + 22
+    for longitude, pos, text in labels:
+        center = pos + margin
+        length = page.width if longitude else page.height
+        size = math.ceil(font.getlength(text)) + 10
+        if min(center, length - center) < size / 2 + max(margin, inset + 22):
+            continue
+        with Image.new('RGBA', (size, 40)) as label:
+            ImageDraw.Draw(label).text((size // 2, 20), text, font=font, anchor='mm',
+                                       fill='#123f56', stroke_width=3, stroke_fill='white')
+            if longitude:
+                for y in (inset, page.height - inset):
+                    page.paste(label, (center - size // 2, y - 20), label)
+            else:
+                with label.transpose(Image.Transpose.ROTATE_90) as rotated:
+                    for x in (inset, page.width - inset):
+                        page.paste(rotated, (x - 20, center - size // 2), rotated)
+
+
 def draw_mgrs_lines(image, mgrs_grid, grid_x, grid_y, page_w_tiles, page_h_tiles):
     """Draw projected MGRS lines and intersection references below GPX/legends."""
     north, west = tile_to_latlon(grid_x, grid_y)
@@ -362,14 +429,14 @@ def build_layout_preview(plan, size=(720, 420)):
 
 def generate_output(gpx_data: bytes, map_type='std', scale_factor=1.0, overlap=0.5,
                     page_margin_mm=5.0, draw_magnetic_north=True, *, magnetic_spacing_m=1000, cache_dir=None,
-                    draw_mgrs_grid=False, mgrs_spacing_m=1000, progress_callback=None, plan=None, limits=DEFAULT_LIMITS):
+                    draw_mgrs_grid=False, mgrs_spacing_m=1000, draw_latlon_grid=False, progress_callback=None, plan=None, limits=DEFAULT_LIMITS):
     """Return an owned disk-backed PDF or ZIP; callers must close the result."""
     settings = Settings(map_type, scale_factor, overlap, page_margin_mm, draw_magnetic_north,
-                        magnetic_spacing_m, draw_mgrs_grid, mgrs_spacing_m)
+                        magnetic_spacing_m, draw_mgrs_grid, mgrs_spacing_m, draw_latlon_grid)
     if plan is None:
         plan = plan_pdf(gpx_data, map_type, scale_factor, overlap, page_margin_mm, draw_magnetic_north,
                         magnetic_spacing_m=magnetic_spacing_m, draw_mgrs_grid=draw_mgrs_grid,
-                        mgrs_spacing_m=mgrs_spacing_m, limits=limits)
+                        mgrs_spacing_m=mgrs_spacing_m, draw_latlon_grid=draw_latlon_grid, limits=limits)
     elif (plan.settings != settings or plan.document.digest != hashlib.sha256(gpx_data).hexdigest()
           or plan.limits != limits):
         raise GPX2MapError('GPXまたは設定が変更されました。生成内容を確認してやり直してください。')
@@ -401,6 +468,8 @@ def generate_output(gpx_data: bytes, map_type='std', scale_factor=1.0, overlap=0
                         report('tiles', index)
                 with build_map_image(gx, gy, plan.page_w_tiles, plan.page_h_tiles, map_type, session,
                                      target_size=printable_size, cache_dir=cache_dir, tile_callback=tile_ready) as printable:
+                    if draw_latlon_grid:
+                        labels = draw_latlon_lines(printable, plan, gx, gy)
                     if magnetic_grid is not None:
                         draw_magnetic_lines(printable, magnetic_grid, gx, gy, plan.page_w_tiles, plan.page_h_tiles)
                     if mgrs_grid is not None:
@@ -410,6 +479,8 @@ def generate_output(gpx_data: bytes, map_type='std', scale_factor=1.0, overlap=0
                     with Image.new('RGB', (TARGET_WIDTH, TARGET_HEIGHT), 'white') as page:
                         with printable.getchannel('A') as alpha:
                             page.paste(printable, (margin_px, margin_px), mask=alpha)
+                        if draw_latlon_grid:
+                            draw_frame_labels(page, labels, margin_px)
                         page.save(page_path, format='JPEG', quality=95, subsampling=0)
                 # Copy the JPEG to disk-backed PDF streams after closing all raster buffers.
                 packer.add(page_path)
@@ -450,7 +521,9 @@ def main(argv=None):
     magnetic_flags.add_argument('--no-magnetic-north', dest='draw_magnetic_north', action='store_false', help='磁北線を非表示（偏角情報は表示）')
     parser.set_defaults(draw_magnetic_north=True)
     parser.add_argument('--magnetic-spacing', type=int, choices=SPACING_OPTIONS_M, default=1000, help='磁北線の地上間隔（m）')
-    parser.add_argument('--draw-mgrs-grid', action='store_true', help='MGRSグリッドを表示する（初期状態はOFF）')
+    grids = parser.add_mutually_exclusive_group()
+    grids.add_argument('--draw-latlon-grid', action='store_true', help='緯度・経度のグリッドを表示する')
+    grids.add_argument('--draw-mgrs-grid', action='store_true', help='MGRSグリッドを表示する（初期状態はOFF）')
     parser.add_argument('--mgrs-spacing', type=int, choices=MGRS_SPACING_OPTIONS_M, default=1000, help='MGRSグリッドの間隔（m）')
     parser.add_argument('--cache-dir', help='公開タイルのキャッシュ保存先')
     args = parser.parse_args(argv)
@@ -462,7 +535,7 @@ def main(argv=None):
             data = source.read(DEFAULT_LIMITS.input_bytes + 1)
         with generate_output(data, args.type, args.scale, args.margin, args.page_margin,
                              args.draw_magnetic_north, magnetic_spacing_m=args.magnetic_spacing,
-                             draw_mgrs_grid=args.draw_mgrs_grid, mgrs_spacing_m=args.mgrs_spacing,
+                             draw_latlon_grid=args.draw_latlon_grid, draw_mgrs_grid=args.draw_mgrs_grid, mgrs_spacing_m=args.mgrs_spacing,
                              cache_dir=args.cache_dir) as result:
             output = Path(args.output)
             if result.is_zip:
