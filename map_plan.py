@@ -248,6 +248,50 @@ def _geometry(tracks_points, scale_factor, page_margin_mm):
     return segments, width, height, reference_lat
 
 
+def _center_rows(segments, grids, width, height, step_w, tile_limit):
+    """Keep each contiguous strip intact, including route portions shared across rows."""
+    world = 2**ZOOM_LEVEL
+    centered = []
+    first = 0
+    while first < len(grids):
+        x, y = grids[first]
+        end = first + 1
+        while (end < len(grids) and grids[end][1] == y
+               and abs(grids[end][0] - grids[end - 1][0] - step_w) < 1e-9):
+            end += 1
+        span = grids[end - 1][0] - x + width
+        left, right = math.inf, -math.inf
+        for segment in segments:
+            lines = zip(segment, segment[1:]) if len(segment) > 1 else [(segment[0], segment[0])]
+            for a, b in lines:
+                interval = segment_box_interval(a, b, x, y, span, height)
+                if interval is not None:
+                    for t in interval:
+                        px = a[0] + t * (b[0] - a[0])
+                        left, right = min(left, px), max(right, px)
+        # Equal side margins maximize the smaller margin for this strip.
+        shift = 0
+        if left <= right:
+            origin = min(max(0, (left + right - span) / 2), world - span)
+            if abs(origin - x) > 1e-9:
+                shift = origin - x
+        centered.extend((gx + shift, gy) for gx, gy in grids[first:end])
+        first = end
+
+    if centered == grids:
+        return grids
+    # Staggered rows may share fewer tiles. Keep previously printable plans usable.
+    tiles = set()
+    for gx, gy in centered:
+        x0, x1, y0, y1 = tile_bounds(gx, gy, width, height)
+        if (x1 - x0) * (y1 - y0) > tile_limit:
+            return grids
+        tiles.update((i, j) for i in range(x0, x1) for j in range(y0, y1))
+        if len(tiles) > tile_limit:
+            return grids
+    return centered if verify_coverage(segments, centered, width, height) else grids
+
+
 def calculate_grids(tracks_points, scale_factor=1.0, overlap=0.5, page_margin_mm=5.0, *, limits=DEFAULT_LIMITS):
     validate_settings(Settings('std', scale_factor, overlap, page_margin_mm))
     if sum(len(s) for s in tracks_points) > limits.points:
@@ -269,7 +313,7 @@ def calculate_grids(tracks_points, scale_factor=1.0, overlap=0.5, page_margin_mm
     world = 2**ZOOM_LEVEL
     if total_w > world or total_h > world:
         raise ResourceLimitError('地図の対象範囲が広すぎます。対象区間を分けてください。')
-    # One common origin; never shift individual pages after selecting them.
+    # Select pages on the original lattice to preserve the page count.
     start_x = min(max(0.0, (min_x + max_x - total_w) / 2), world - total_w)
     start_y = min(max(0.0, (min_y + max_y - total_h) / 2), world - total_h)
     occupied, checks = set(), 0
@@ -294,6 +338,8 @@ def calculate_grids(tracks_points, scale_factor=1.0, overlap=0.5, page_margin_mm
     grids = [(start_x + col * step_w, start_y + row * step_h) for row, col in sorted(occupied)]
     if not verify_coverage(segments, grids, width, height):
         raise GPX2MapError('経路全体を含むページを計算できませんでした。対象区間を分けてください。')
+    if nh > 1:
+        grids = _center_rows(segments, grids, width, height, step_w, limits.tiles)
     return grids, width, height
 
 

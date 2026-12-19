@@ -82,7 +82,7 @@ def main():
                     uploader.set_input_files({'name': 'invalid.gpx', 'mimeType': 'application/gpx+xml', 'buffer': b'not GPX'})
                     page.get_by_text('GPXを読み込めません。XMLと緯度・経度を確認し、GPXを書き出し直してください。', exact=True).wait_for()
                     assert button.is_disabled()
-                    fixture = 'sample.gpx' if args.live else 'coverage_gap.gpx'
+                    fixture = 'sample.gpx' if args.live else 'staggered.gpx' if args.latlon else 'coverage_gap.gpx'
                     expected_pages = 1 if args.live else 2
                     uploader.set_input_files(str(ROOT / 'tests/fixtures' / fixture))
                     page.get_by_text(f'{expected_pages}ページ', exact=True).wait_for()
