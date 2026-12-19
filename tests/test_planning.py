@@ -18,6 +18,31 @@ def gpx(body):
 
 
 class PlanningTests(unittest.TestCase):
+    def test_staggered_rows_keep_count_scale_and_shared_route(self):
+        data = (FIXTURES / 'staggered.gpx').read_bytes()
+        for overlap in (0, .25, .5, 1):
+            with patch('map_plan._center_rows', side_effect=lambda segments, grids, *args: grids):
+                original = plan_pdf(data, overlap=overlap)
+            plan = plan_pdf(data, overlap=overlap, draw_latlon_grid=True)
+            w, h = plan.page_w_tiles, plan.page_h_tiles
+            self.assertEqual((w, h), (original.page_w_tiles, original.page_h_tiles))
+            self.assertEqual(plan.page_count, original.page_count)
+            self.assertEqual(plan.page_count, 2)
+            (nx, ny), (sx, sy) = plan.grids
+            self.assertAlmostEqual(ny + h - sy, overlap)
+            self.assertGreater(nx, original.grids[0][0])
+            self.assertLess(sx, original.grids[1][0])
+            a, b = [latlon_to_tile(*p) for p in plan.document.segments[0]]
+            self.assertTrue(verify_coverage([[a, b]], plan.grids, w, h))
+            # Both pages must retain the complete shared section, even with no
+            # recorded points there. Check at least 500 m laterally on this route.
+            for x, y in plan.grids:
+                for row_y in (max(y, b[1]), min(y + h, a[1])):
+                    px = a[0] + (b[0] - a[0]) * (row_y - a[1]) / (b[1] - a[1])
+                    self.assertGreater(min(px - x, x + w - px) * 7175 / w, 500)
+            with self.assertRaises(ResourceLimitError):
+                plan_pdf(data, overlap=overlap, limits=replace(DEFAULT_LIMITS, pages=1))
+
     def test_summary_keeps_all_boundaries(self):
         doc = inspect_gpx((FIXTURES / 'boundaries.gpx').read_bytes())
         self.assertEqual((doc.track_count, doc.track_segment_count, doc.route_count, doc.point_count), (1, 2, 2, 8))

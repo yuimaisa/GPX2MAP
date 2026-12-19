@@ -206,6 +206,7 @@ with st.container(border=True):
         b.metric('概算タイル数', f'{plan.tile_count}枚')
         with build_layout_preview(plan) as preview:
             st.image(preview, caption='青い枠が1ページ、赤い線・点がGPXです。番号はPDFのページ順です。', width='stretch')
+        st.caption('ページ数を増やさず、行ごとに経路を左右の中央に寄せます。経路によっては地図の端に近くなるため、配置図をご確認ください。')
         with st.expander('生成量と対応範囲'):
             st.write(f'処理用メモリの見込み：{plan.estimated_memory_bytes / 1024**2:,.0f}MiB '
                      f'（設定上限 {DEFAULT_LIMITS.memory_bytes / 1024**2:,.0f}MiB）')
