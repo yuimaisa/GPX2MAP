@@ -159,9 +159,9 @@ class MGRSUITests(unittest.TestCase):
         with patch('streamlit.file_uploader', return_value=upload((FIXTURES / 'sample.gpx').read_bytes())), \
              patch('gpx2map.download_tile', side_effect=blank_tile):
             app = AppTest.from_file(str(ROOT / 'app.py')).run()
-            self.assertFalse(app.checkbox(key='draw_mgrs_grid_check').value)
+            self.assertEqual(app.radio(key='grid_mode').value, 'なし')
             self.assertFalse(any(widget.key == 'mgrs_spacing_select' for widget in app.selectbox))
-            app.checkbox(key='draw_mgrs_grid_check').check().run()
+            app.radio(key='grid_mode').set_value('MGRS').run()
             self.assertEqual(app.selectbox(key='mgrs_spacing_select').value, 1000)
             self.assertEqual(app.selectbox(key='mgrs_spacing_select').options, ['100m', '1km', '10km'])
             app.button(key='generate_button').click().run(timeout=20)
@@ -172,7 +172,11 @@ class MGRSUITests(unittest.TestCase):
             self.assertIsNone(app.session_state.download_artifact)
             self.assertFalse(directory.exists())
             self.assertEqual(app.session_state.generation_plan.settings.mgrs_spacing_m, 100)
-            app.checkbox(key='draw_mgrs_grid_check').uncheck().run()
+            app.radio(key='grid_mode').set_value('緯度・経度').run()
+            self.assertTrue(app.session_state.generation_plan.settings.draw_latlon_grid)
+            self.assertFalse(any(widget.key == 'mgrs_spacing_select' for widget in app.selectbox))
+            app.radio(key='grid_mode').set_value('なし').run()
+            self.assertFalse(app.session_state.generation_plan.settings.draw_latlon_grid)
             self.assertFalse(app.session_state.generation_plan.settings.draw_mgrs_grid)
             self.assertFalse(app.exception)
 

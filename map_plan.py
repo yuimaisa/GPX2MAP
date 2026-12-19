@@ -61,6 +61,7 @@ class Settings:
     magnetic_spacing_m: int = 1000
     draw_mgrs_grid: bool = False
     mgrs_spacing_m: int = 1000
+    draw_latlon_grid: bool = False
 
 
 @dataclass(frozen=True)
@@ -104,6 +105,8 @@ def validate_settings(settings):
         raise GPX2MapError('磁北線の間隔は500m、1km、2kmから選択してください。')
     if not isinstance(settings.draw_mgrs_grid, bool):
         raise GPX2MapError('MGRSグリッドの表示はONまたはOFFで指定してください。')
+    if not isinstance(settings.draw_latlon_grid, bool) or (settings.draw_latlon_grid and settings.draw_mgrs_grid):
+        raise GPX2MapError('グリッドは「なし」「MGRS」「緯度・経度」のいずれかを選択してください。')
     if type(settings.mgrs_spacing_m) is not int or settings.mgrs_spacing_m not in MGRS_SPACING_OPTIONS_M:
         raise GPX2MapError('MGRSグリッドの間隔は100m、1km、10kmから選択してください。')
 
@@ -301,9 +304,9 @@ def tile_bounds(gx, gy, width, height):
 
 def plan_pdf(gpx_data, map_type='std', scale_factor=1.0, overlap=0.5, page_margin_mm=5.0,
              draw_magnetic_north=True, *, magnetic_spacing_m=1000, draw_mgrs_grid=False,
-             mgrs_spacing_m=1000, document=None, limits=DEFAULT_LIMITS):
+             mgrs_spacing_m=1000, draw_latlon_grid=False, document=None, limits=DEFAULT_LIMITS):
     settings = Settings(map_type, scale_factor, overlap, page_margin_mm, draw_magnetic_north,
-                        magnetic_spacing_m, draw_mgrs_grid, mgrs_spacing_m)
+                        magnetic_spacing_m, draw_mgrs_grid, mgrs_spacing_m, draw_latlon_grid)
     validate_settings(settings)
     if document is None:
         document = inspect_gpx(gpx_data, limits)
