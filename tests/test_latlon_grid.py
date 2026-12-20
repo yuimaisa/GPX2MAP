@@ -37,7 +37,20 @@ class GeographicGridTests(unittest.TestCase):
             for longitude in (True, False):
                 pos = next(p for axis, p, _ in labels if axis == longitude and 300 < p < 2000)
                 center = margin + pos
-                for side in (0, (page.height if longitude else page.width) - margin):
+                for side in (margin, (page.height if longitude else page.width) - 2 * margin):
                     box = ((center - 80, side, center + 80, side + margin) if longitude else
                            (side, center - 80, side + margin, center + 80))
                     self.assertTrue(ImageChops.invert(page.crop(box)).getbbox())
+
+    def test_labels_clear_margins_corners_and_legends(self):
+        for margin in (0, 59, 236):
+            labels = [(True, 300, '139°00′E'), (False, 300, '35°00′N'),
+                      (True, 10, '139°01′E'), (False, 10, '35°01′N')]
+            with Image.new('RGB', (1500, 1300), 'white') as page:
+                draw_frame_labels(page, labels, margin, [(0, 0, 500, 150)])
+                ink = ImageChops.invert(page)
+                edge = max(60, margin + 12)
+                x, y, right, bottom = ink.getbbox()
+                self.assertGreaterEqual(min(x, y, page.width - right, page.height - bottom), edge)
+                self.assertFalse(ink.crop((0, 0, page.width, margin + 150)).getbbox())
+                self.assertTrue(ink.crop((0, page.height - edge - 44, page.width, page.height)).getbbox())

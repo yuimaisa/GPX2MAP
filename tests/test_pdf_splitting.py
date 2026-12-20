@@ -32,10 +32,10 @@ class PackingTests(unittest.TestCase):
                 draw.line((x, 0, x, image.height), fill=(30, 140, 230), width=2)
             image.save(cls.detailed, quality=95, subsampling=0)
 
-    def pack(self, pages, limit=DEFAULT_LIMITS.pdf_bytes):
+    def pack(self, pages, limit=DEFAULT_LIMITS.pdf_bytes, paper='A4'):
         output = PDFOutput()
         self.addCleanup(output.close)
-        packer = PDFPacker(output, limit)
+        packer = PDFPacker(output, limit, paper)
         try:
             for page in pages:
                 packer.add(page)
@@ -43,6 +43,19 @@ class PackingTests(unittest.TestCase):
         finally:
             packer.close()
         return output
+
+    def test_jis_b5_dimensions_survive_splitting(self):
+        page = Path(self.temporary.name) / 'b5.jpg'
+        with Image.new('RGB', (3035, 2150), 'white') as image:
+            image.save(page)
+        result = self.pack([page, page], page.stat().st_size + 4096, paper='B5')
+        with ZipFile(result.path) as archive:
+            self.assertEqual(len(archive.infolist()), 2)
+            for entry in archive.infolist():
+                sheet = PdfReader(io.BytesIO(archive.read(entry)), strict=True).pages[0]
+                self.assertAlmostEqual(float(sheet.mediabox.width) / 72 * 25.4, 257, places=4)
+                self.assertAlmostEqual(float(sheet.mediabox.height) / 72 * 25.4, 182, places=4)
+                self.assertEqual(sheet.images[0].image.size, (3035, 2150))
 
     def test_single_pdf_at_exact_limit(self):
         baseline = self.pack([self.blank, self.blank])

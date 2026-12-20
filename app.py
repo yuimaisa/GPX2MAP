@@ -5,7 +5,7 @@ import streamlit as st
 
 from download_component import DownloadArtifact, show_download
 from gpx2map import build_layout_preview, generate_output
-from map_plan import DEFAULT_LIMITS, GPX2MapError, inspect_gpx, plan_pdf
+from map_plan import DEFAULT_LIMITS, PAPER_MM, GPX2MapError, inspect_gpx, plan_pdf
 from tile_store import TileDownloadError
 from magnetic_north import MagneticNorthError, SPACING_OPTIONS_M
 from mgrs_grid import SPACING_OPTIONS_M as MGRS_SPACING_OPTIONS_M
@@ -64,7 +64,7 @@ def show_result(artifact):
         st.success('必要な地図タイルを確認し、PDFを作成しました。下のボタンから保存してください。')
     st.write(st.session_state.pdf_summary)
     show_download(artifact)
-    st.caption('印刷するときは「A4・横向き・倍率100%」を指定してください。')
+    st.caption('印刷するときは「選択した用紙・横向き・倍率100%」を指定してください。')
 
 
 MAP_LABELS = {'std': '標準地図', 'pale': '淡色地図', 'seamlessphoto': '空中写真'}
@@ -78,7 +78,7 @@ SCALE_OPTIONS = {'1:25,000（標準）': 25000, '1:50,000（広い範囲）': 50
 OVERLAP_OPTIONS = {'なし': 0.0, '少なめ': 0.25, '標準': 0.5, '多め': 1.0}
 
 st.title('GPX2MAP')
-st.write('GPXのルートを国土地理院の地図に重ねて、A4横のPDFにします。')
+st.write('GPXのルートを国土地理院の地図に重ねて、A4・B5横のPDFにします。')
 st.caption('GPXを選ぶ → 印刷設定を決める → 地図を確認 → PDFを作成して保存')
 
 document, gpx_data = None, None
@@ -135,6 +135,11 @@ with st.container(border=True):
                 disabled=st.session_state.generating,
             )
         st.caption(f'地図上の1cmが、実際の{scale_denominator / 100:,.0f}mに相当します。')
+    paper = st.radio(
+        '用紙サイズ（横向き）', list(PAPER_MM), horizontal=True, key='paper',
+        format_func=lambda key: f'{key}{"（JIS）" if key == "B5" else ""} {PAPER_MM[key][0]} × {PAPER_MM[key][1]} mm',
+        on_change=reset_generation_state, disabled=st.session_state.generating,
+    )
     scale_factor = 25000.0 / scale_denominator
     with st.expander('詳細設定（余白・ページの重なり・磁北線・グリッド）'):
         page_margin = st.slider(
@@ -166,7 +171,7 @@ with st.container(border=True):
         draw_mgrs_grid = grid == 'MGRS'
         draw_latlon_grid = grid == '緯度・経度'
         if draw_latlon_grid:
-            st.caption('縮尺に合わせて間隔を自動調整し、PDFの地図枠に緯度・経度を表示します。')
+            st.caption('縮尺に合わせて間隔を自動調整し、PDFの地図枠の内側に緯度・経度を表示します。')
         mgrs_spacing_m = 1000
         if draw_mgrs_grid:
             mgrs_spacing_m = st.selectbox(
@@ -182,12 +187,12 @@ plan, plan_error = None, None
 if document is not None:
     try:
         plan_key = (document.digest, map_type, scale_factor, overlap, page_margin, draw_magnetic_north,
-                    magnetic_spacing_m, draw_mgrs_grid, mgrs_spacing_m, draw_latlon_grid)
+                    magnetic_spacing_m, draw_mgrs_grid, mgrs_spacing_m, draw_latlon_grid, paper)
         if st.session_state.plan_key != plan_key:
             st.session_state.generation_plan = plan_pdf(
                 gpx_data, map_type, scale_factor, overlap, page_margin, draw_magnetic_north,
                 magnetic_spacing_m=magnetic_spacing_m, draw_mgrs_grid=draw_mgrs_grid,
-                mgrs_spacing_m=mgrs_spacing_m, draw_latlon_grid=draw_latlon_grid, document=document, limits=DEFAULT_LIMITS,
+                mgrs_spacing_m=mgrs_spacing_m, draw_latlon_grid=draw_latlon_grid, paper=paper, document=document, limits=DEFAULT_LIMITS,
             )
             st.session_state.plan_key = plan_key
         plan = st.session_state.generation_plan
@@ -196,7 +201,7 @@ if document is not None:
 
 with st.container(border=True):
     st.subheader('3. 地図の配置を確認する')
-    st.write(f'**{MAP_LABELS[map_type]} ／ 1:{scale_denominator:,} ／ A4横**')
+    st.write(f'**{MAP_LABELS[map_type]} ／ 1:{scale_denominator:,} ／ {paper}横**')
     st.caption(f'四辺の余白：{page_margin:g}mm　・　ページの重なり：{overlap_choice}')
     if plan_error:
         st.error(plan_error)
@@ -248,12 +253,12 @@ with st.container(border=True):
                 with generate_output(
                     gpx_data, map_type, scale_factor, overlap, page_margin, draw_magnetic_north,
                     magnetic_spacing_m=magnetic_spacing_m,
-                    draw_mgrs_grid=draw_mgrs_grid, mgrs_spacing_m=mgrs_spacing_m, draw_latlon_grid=draw_latlon_grid,
+                    draw_mgrs_grid=draw_mgrs_grid, mgrs_spacing_m=mgrs_spacing_m, draw_latlon_grid=draw_latlon_grid, paper=paper,
                     progress_callback=on_progress, plan=plan, limits=plan.limits,
                 ) as output:
                     st.session_state.pdf_filename = f'{name}_map{".zip" if output.is_zip else ".pdf"}'
                     st.session_state.download_artifact = DownloadArtifact(output, st.session_state.pdf_filename)
-                st.session_state.pdf_summary = f'{plan.page_count}ページ / {MAP_LABELS[map_type]} / 1:{scale_denominator:,} / A4横 / 余白{page_margin:g}mm'
+                st.session_state.pdf_summary = f'{plan.page_count}ページ / {MAP_LABELS[map_type]} / 1:{scale_denominator:,} / {paper}横 / 余白{page_margin:g}mm'
             except Exception as error:
                 clear_result()
                 st.session_state.error_details = str(error)

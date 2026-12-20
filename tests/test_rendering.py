@@ -47,15 +47,20 @@ class RenderingTests(unittest.TestCase):
     def test_printed_track_distance_has_requested_scale(self):
         # 0.01 degree of longitude at latitude 35: about 912 m horizontally.
         data = b'<gpx><rte><rtept lat="35" lon="139"/><rtept lat="35" lon="139.01"/></rte></gpx>'
+        for paper, width in [('A4', .297), ('B5', .257)]:
+            with self.subTest(paper=paper):
+                self.check_scale(data, paper, width)
+
+    def check_scale(self, data, paper, width):
         with patch('gpx2map.download_tile', side_effect=blank_tile):
-            result = gpx2map.generate_pdf(data)
+            result = gpx2map.generate_pdf(data, paper=paper)
         image = PdfReader(io.BytesIO(result)).pages[0].images[0].image.convert('RGB')
         # The route is centered vertically and is well away from the legends.
         xs = [x for x in range(image.width) if any(
             (lambda c: c[0] > 150 and c[0] > c[1] * 1.8 and c[0] > c[2] * 1.8)(image.getpixel((x, y)))
             for y in range(image.height // 2 - 8, image.height // 2 + 9))]
         self.assertTrue(xs)
-        printed_m = (max(xs) - min(xs)) / image.width * 0.297
+        printed_m = (max(xs) - min(xs)) / image.width * width
         expected_ground_m = 6378137 * math.cos(math.radians(35)) * math.radians(0.01)
         self.assertAlmostEqual(printed_m * 25000 / expected_ground_m, 1.0, delta=0.01)
         image.close()

@@ -18,8 +18,24 @@ from pypdf import PdfReader
 ROOT = Path(__file__).resolve().parents[1]
 
 
+def check_frame(sheet):
+    """Look for dark blue coordinate ink on mock tiles at the default 5 mm margin."""
+    with sheet.images[0].image as image:
+        w, h = image.size
+
+        def ink(box):
+            with image.crop(box) as strip:
+                return sum(r < 60 and b - r > 45 and g - r > 25 for r, g, b in strip.get_flattened_data())
+
+        for box in [(0, 0, w, 59), (0, h - 59, w, h), (0, 0, 59, h), (w - 59, 0, w, h)]:
+            assert ink(box) == 0, box
+        for box in [(0, 71, w, 115), (0, h - 115, w, h - 71), (71, 0, 115, h), (w - 115, 0, w - 71, h)]:
+            assert ink(box) > 100, box
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--b5', action='store_true')
     parser.add_argument('--live', action='store_true', help='Use the actual app and real GSI requests')
     parser.add_argument('--split', action='store_true', help='Exercise ZIP downloads with a smaller PDF limit')
     grids = parser.add_mutually_exclusive_group()
@@ -41,6 +57,8 @@ def main():
         suffix += '-mgrs'
     if args.latlon:
         suffix += '-latlon'
+    if args.b5:
+        suffix += '-b5'
     log_path = output / f'browser{suffix}.log'
     with log_path.open('w') as log:
         environment = os.environ.copy()
@@ -84,6 +102,10 @@ def main():
                     assert button.is_disabled()
                     fixture = 'sample.gpx' if args.live else 'staggered.gpx' if args.latlon else 'coverage_gap.gpx'
                     expected_pages = 1 if args.live else 2
+                    if args.b5:
+                        page.get_by_text('B5（JIS） 257 × 182 mm', exact=True).click()
+                        if args.latlon and not args.live:
+                            expected_pages = 4
                     uploader.set_input_files(str(ROOT / 'tests/fixtures' / fixture))
                     page.get_by_text(f'{expected_pages}ページ', exact=True).wait_for()
                     if args.mgrs or args.latlon:
@@ -127,7 +149,14 @@ def main():
                             assert labels == ['1', '2']
                         pages = len(labels)
                     else:
-                        pages = len(PdfReader(file_path, strict=True).pages)
+                        pdf = PdfReader(file_path, strict=True)
+                        pages = len(pdf.pages)
+                        width_mm, height_mm = (257, 182) if args.b5 else (297, 210)
+                        for sheet in pdf.pages:
+                            assert abs(float(sheet.mediabox.width) * 25.4 / 72 - width_mm) < .001
+                            assert abs(float(sheet.mediabox.height) * 25.4 / 72 - height_mm) < .001
+                            if args.latlon and not args.live:
+                                check_frame(sheet)
                     assert pages == expected_pages
                     assert downloaded.suggested_filename == f'{Path(fixture).stem}_map.{extension}'
                     assert page.evaluate('document.documentElement.scrollWidth <= window.innerWidth + 1')

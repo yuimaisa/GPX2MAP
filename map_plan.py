@@ -10,7 +10,15 @@ from magnetic_north import SPACING_OPTIONS_M, ground_meters_per_tile
 from mgrs_grid import SPACING_OPTIONS_M as MGRS_SPACING_OPTIONS_M, MIN_LATITUDE as MGRS_MIN_LATITUDE, MAX_LATITUDE as MGRS_MAX_LATITUDE
 
 ZOOM_LEVEL = 15
-TARGET_WIDTH, TARGET_HEIGHT = 3508, 2480
+# Landscape dimensions in mm. B5 is JIS, not ISO.
+PAPER_MM = {'A4': (297, 210), 'B5': (257, 182)}
+
+
+def paper_pixels(paper):
+    return tuple(round(mm * 300 / 25.4) for mm in PAPER_MM[paper])
+
+
+TARGET_WIDTH, TARGET_HEIGHT = paper_pixels('A4')
 MAX_LATITUDE = 85.0511287798066
 MAP_TYPES = ('std', 'pale', 'seamlessphoto')
 
@@ -62,6 +70,7 @@ class Settings:
     draw_mgrs_grid: bool = False
     mgrs_spacing_m: int = 1000
     draw_latlon_grid: bool = False
+    paper: str = 'A4'
 
 
 @dataclass(frozen=True)
@@ -94,6 +103,8 @@ def _number(value, name, lower, upper):
 
 
 def validate_settings(settings):
+    if not isinstance(settings.paper, str) or settings.paper not in PAPER_MM:
+        raise GPX2MapError('用紙サイズはA4またはB5を選んでください。')
     if settings.map_type not in MAP_TYPES:
         raise GPX2MapError('地図の種類はstd、pale、seamlessphotoから選んでください。')
     _number(settings.scale_factor, '縮尺パラメータ', 0.1, 2.0)
@@ -234,7 +245,7 @@ def verify_coverage(tile_segments, grids, width, height):
     return True
 
 
-def _geometry(tracks_points, scale_factor, page_margin_mm):
+def _geometry(tracks_points, scale_factor, page_margin_mm, paper='A4'):
     segments = tuple(tuple(latlon_to_tile(*point) for point in s) for s in tracks_points if s)
     if not segments:
         return (), 1.0, 1.0, 35.0
@@ -243,8 +254,9 @@ def _geometry(tracks_points, scale_factor, page_margin_mm):
     reference_lat = tile_to_latlon(0, center_y)[0]
     tile_m = ground_meters_per_tile(reference_lat, ZOOM_LEVEL)
     denominator = 25000 / scale_factor
-    width = (297 - 2 * page_margin_mm) / 1000 * denominator / tile_m
-    height = (210 - 2 * page_margin_mm) / 1000 * denominator / tile_m
+    page_w, page_h = PAPER_MM[paper]
+    width = (page_w - 2 * page_margin_mm) / 1000 * denominator / tile_m
+    height = (page_h - 2 * page_margin_mm) / 1000 * denominator / tile_m
     return segments, width, height, reference_lat
 
 
@@ -292,11 +304,11 @@ def _center_rows(segments, grids, width, height, step_w, tile_limit):
     return centered if verify_coverage(segments, centered, width, height) else grids
 
 
-def calculate_grids(tracks_points, scale_factor=1.0, overlap=0.5, page_margin_mm=5.0, *, limits=DEFAULT_LIMITS):
-    validate_settings(Settings('std', scale_factor, overlap, page_margin_mm))
+def calculate_grids(tracks_points, scale_factor=1.0, overlap=0.5, page_margin_mm=5.0, *, paper='A4', limits=DEFAULT_LIMITS):
+    validate_settings(Settings('std', scale_factor, overlap, page_margin_mm, paper=paper))
     if sum(len(s) for s in tracks_points) > limits.points:
         raise ResourceLimitError('座標点数が上限を超えています。対象区間を分けてください。')
-    segments, width, height, _ = _geometry(tracks_points, scale_factor, page_margin_mm)
+    segments, width, height, _ = _geometry(tracks_points, scale_factor, page_margin_mm, paper)
     if not segments:
         return [], width, height
     points = [p for s in segments for p in s]
@@ -350,16 +362,16 @@ def tile_bounds(gx, gy, width, height):
 
 def plan_pdf(gpx_data, map_type='std', scale_factor=1.0, overlap=0.5, page_margin_mm=5.0,
              draw_magnetic_north=True, *, magnetic_spacing_m=1000, draw_mgrs_grid=False,
-             mgrs_spacing_m=1000, draw_latlon_grid=False, document=None, limits=DEFAULT_LIMITS):
+             mgrs_spacing_m=1000, draw_latlon_grid=False, paper='A4', document=None, limits=DEFAULT_LIMITS):
     settings = Settings(map_type, scale_factor, overlap, page_margin_mm, draw_magnetic_north,
-                        magnetic_spacing_m, draw_mgrs_grid, mgrs_spacing_m, draw_latlon_grid)
+                        magnetic_spacing_m, draw_mgrs_grid, mgrs_spacing_m, draw_latlon_grid, paper)
     validate_settings(settings)
     if document is None:
         document = inspect_gpx(gpx_data, limits)
     elif document.digest != hashlib.sha256(gpx_data).hexdigest() or document.size_bytes > limits.input_bytes or document.point_count > limits.points:
         raise GPX2MapError('GPXの内容が変わりました。ファイルを選び直してください。')
-    grids, width, height = calculate_grids(document.segments, scale_factor, overlap, page_margin_mm, limits=limits)
-    _, _, _, reference_lat = _geometry(document.segments, scale_factor, page_margin_mm)
+    grids, width, height = calculate_grids(document.segments, scale_factor, overlap, page_margin_mm, paper=paper, limits=limits)
+    _, _, _, reference_lat = _geometry(document.segments, scale_factor, page_margin_mm, paper)
     tiles = set()
     for gx, gy in grids:
         x0, x1, y0, y1 = tile_bounds(gx, gy, width, height)
@@ -376,7 +388,7 @@ def plan_pdf(gpx_data, map_type='std', scale_factor=1.0, overlap=0.5, page_margi
         raise ResourceLimitError('南北の範囲が広く、縮尺の誤差が1%を超えます。対象区間を分けてください。')
     # Three 4-byte Pillow page buffers plus 64 MiB for GPX/tiles/encoders.
     # JPEG/PDF/ZIP bytes are copied between disk files in bounded blocks.
-    estimate = TARGET_WIDTH * TARGET_HEIGHT * 4 * 3 + 64 * 1024**2
+    estimate = math.prod(paper_pixels(paper)) * 4 * 3 + 64 * 1024**2
     if estimate > limits.memory_bytes:
         raise ResourceLimitError('推定メモリ使用量が上限を超えます。実行環境の設定を確認してください。')
     return GenerationPlan(document, settings, tuple(grids), width, height, tuple(sorted(tiles)), reference_lat, scale_error, estimate, limits)

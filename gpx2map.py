@@ -1,4 +1,4 @@
-"""GPX to A4 landscape PDF, with bounded page-at-a-time rendering."""
+"""GPX to landscape PDF, with bounded page-at-a-time rendering."""
 import argparse
 from dataclasses import dataclass
 import hashlib
@@ -16,7 +16,7 @@ from PIL import Image, ImageDraw, ImageFont
 
 from map_plan import (
     DEFAULT_LIMITS, GPX2MapError, ResourceLimitError, Settings,
-    TARGET_WIDTH, TARGET_HEIGHT, ZOOM_LEVEL, calculate_grids, inspect_gpx,
+    PAPER_MM, paper_pixels, TARGET_WIDTH, TARGET_HEIGHT, ZOOM_LEVEL, calculate_grids, inspect_gpx,
     is_point_in_box, is_segment_intersecting_grid, latlon_to_tile, parse_gpx,
     plan_pdf, tile_bounds, tile_to_latlon,
 )
@@ -137,26 +137,36 @@ def draw_latlon_lines(image, plan, gx, gy):
     return labels
 
 
-def draw_frame_labels(page, labels, margin):
+def draw_frame_labels(page, labels, margin, reserved=()):
+    """Align with the grid, skipping individual sides blocked by legends or other labels."""
     font = ImageFont.truetype(str(Path(__file__).parent / 'assets/NotoSansJP-Regular.otf'), 28)
-    # With narrow or zero margins, keep labels just inside the map frame.
-    inset = margin - 22 if margin >= 44 else margin + 22
+    # Keep at least 5 mm from the paper edge, and 1 mm inside the map.
+    edge = max(60, margin + 12)
+    occupied = [(x + margin, y + margin, r + margin, b + margin) for x, y, r, b in reserved]
+
+    def place(image, x, y):
+        right, bottom = x + image.width, y + image.height
+        if min(x, y, page.width - right, page.height - bottom) < edge:
+            return
+        if any(x < r + 8 and right > l - 8 and y < b + 8 and bottom > t - 8
+               for l, t, r, b in occupied):
+            return
+        page.paste(image, (x, y), image)
+        occupied.append((x, y, right, bottom))
+
     for longitude, pos, text in labels:
-        center = pos + margin
-        length = page.width if longitude else page.height
-        size = math.ceil(font.getlength(text)) + 10
-        if min(center, length - center) < size / 2 + max(margin, inset + 22):
-            continue
-        with Image.new('RGBA', (size, 40)) as label:
-            ImageDraw.Draw(label).text((size // 2, 20), text, font=font, anchor='mm',
+        size = math.ceil(font.getlength(text)) + 12
+        start = pos + margin - size // 2
+        with Image.new('RGBA', (size, 44)) as label:
+            ImageDraw.Draw(label).text((size // 2, 22), text, font=font, anchor='mm',
                                        fill='#123f56', stroke_width=3, stroke_fill='white')
             if longitude:
-                for y in (inset, page.height - inset):
-                    page.paste(label, (center - size // 2, y - 20), label)
+                for y in (edge, page.height - edge - label.height):
+                    place(label, start, y)
             else:
                 with label.transpose(Image.Transpose.ROTATE_90) as rotated:
-                    for x in (inset, page.width - inset):
-                        page.paste(rotated, (x - 20, center - size // 2), rotated)
+                    for x in (edge, page.width - edge - rotated.width):
+                        place(rotated, x, start)
 
 
 def draw_mgrs_lines(image, mgrs_grid, grid_x, grid_y, page_w_tiles, page_h_tiles):
@@ -210,13 +220,13 @@ def draw_mgrs_lines(image, mgrs_grid, grid_x, grid_y, page_w_tiles, page_h_tiles
         raise GPX2MapError(f'MGRSグリッドを描画できませんでした: {error}') from error
 
 
-def draw_track_and_credits(image, tracks_points, grid_x, grid_y, page_w_tiles, page_h_tiles, scale_factor=1.0, page_margin_mm=5.0, magnetic_info=None):
+def draw_track_and_credits(image, tracks_points, grid_x, grid_y, page_w_tiles, page_h_tiles, scale_factor=1.0, page_margin_mm=5.0, magnetic_info=None, *, paper='A4'):
     """
     画像上にGPXの軌跡と国土地理院のクレジットおよび縮尺（スケールバー）を描画する。
     """
     draw = ImageDraw.Draw(image)
     img_w, img_h = image.size
-    printable_width_mm = 297.0 - 2 * page_margin_mm
+    printable_width_mm = PAPER_MM[paper][0] - 2 * page_margin_mm
     
     # GPX軌跡の描画
     # すべてのセグメントごとに線を描く
@@ -262,11 +272,13 @@ def draw_track_and_credits(image, tracks_points, grid_x, grid_y, page_w_tiles, p
     if font_large is None:
         raise GPX2MapError('日本語フォントを読み込めません。assetsのフォントを配置し直してください。')
 
+    reserved = []
     if magnetic_info is not None:
         lines = magnetic_info.legend_lines()
         line_height = 42
         text_width = max(draw.textlength(line, font=font_medium) for line in lines)
-        draw.rectangle((20, 20, 40 + text_width, 30 + line_height * len(lines)),
+        reserved.append((20, 20, 40 + text_width, 30 + line_height * len(lines)))
+        draw.rectangle(reserved[-1],
                        fill=(255, 255, 255, 255), outline=(200, 200, 200, 255))
         for index, line in enumerate(lines):
             draw.text((30, 25 + index * line_height), line,
@@ -400,6 +412,9 @@ def draw_track_and_credits(image, tracks_points, grid_x, grid_y, page_w_tiles, p
     # 右縦線
     draw.line(((bar_end_x, bar_line_y - 5), (bar_end_x, bar_line_y + 5)), fill=(50, 50, 50, 255), width=3)
 
+    return reserved + [bg_coords, left_bg_coords]
+
+
 def build_layout_preview(plan, size=(720, 420)):
     image = Image.new('RGB', size, 'white')
     draw = ImageDraw.Draw(image, 'RGBA')
@@ -429,14 +444,14 @@ def build_layout_preview(plan, size=(720, 420)):
 
 def generate_output(gpx_data: bytes, map_type='std', scale_factor=1.0, overlap=0.5,
                     page_margin_mm=5.0, draw_magnetic_north=True, *, magnetic_spacing_m=1000, cache_dir=None,
-                    draw_mgrs_grid=False, mgrs_spacing_m=1000, draw_latlon_grid=False, progress_callback=None, plan=None, limits=DEFAULT_LIMITS):
+                    draw_mgrs_grid=False, mgrs_spacing_m=1000, draw_latlon_grid=False, paper='A4', progress_callback=None, plan=None, limits=DEFAULT_LIMITS):
     """Return an owned disk-backed PDF or ZIP; callers must close the result."""
     settings = Settings(map_type, scale_factor, overlap, page_margin_mm, draw_magnetic_north,
-                        magnetic_spacing_m, draw_mgrs_grid, mgrs_spacing_m, draw_latlon_grid)
+                        magnetic_spacing_m, draw_mgrs_grid, mgrs_spacing_m, draw_latlon_grid, paper)
     if plan is None:
         plan = plan_pdf(gpx_data, map_type, scale_factor, overlap, page_margin_mm, draw_magnetic_north,
                         magnetic_spacing_m=magnetic_spacing_m, draw_mgrs_grid=draw_mgrs_grid,
-                        mgrs_spacing_m=mgrs_spacing_m, draw_latlon_grid=draw_latlon_grid, limits=limits)
+                        mgrs_spacing_m=mgrs_spacing_m, draw_latlon_grid=draw_latlon_grid, paper=paper, limits=limits)
     elif (plan.settings != settings or plan.document.digest != hashlib.sha256(gpx_data).hexdigest()
           or plan.limits != limits):
         raise GPX2MapError('GPXまたは設定が変更されました。生成内容を確認してやり直してください。')
@@ -449,14 +464,15 @@ def generate_output(gpx_data: bytes, map_type='std', scale_factor=1.0, overlap=0
                                   magnetic_spacing_m, ZOOM_LEVEL) if draw_magnetic_north else None)
     mgrs_grid = MGRSGrid(mgrs_spacing_m) if draw_mgrs_grid else None
     margin_px = round(page_margin_mm * 300 / 25.4)
-    printable_size = (TARGET_WIDTH - 2 * margin_px, TARGET_HEIGHT - 2 * margin_px)
+    page_size = paper_pixels(paper)
+    printable_size = tuple(side - 2 * margin_px for side in page_size)
     prepared = set()
     def report(stage, page):
         if progress_callback is not None:
             progress_callback(Progress(stage, page, plan.page_count, len(prepared), plan.tile_count))
     report('waiting', 0)
     output = PDFOutput()
-    packer = PDFPacker(output, limits.pdf_bytes)
+    packer = PDFPacker(output, limits.pdf_bytes, paper)
     try:
         with _RENDER_SLOT, tempfile.TemporaryDirectory(prefix='gpx2map-pdf-') as temporary, requests.Session() as session:
             page_path = Path(temporary) / 'page.jpg'
@@ -474,13 +490,13 @@ def generate_output(gpx_data: bytes, map_type='std', scale_factor=1.0, overlap=0
                         draw_magnetic_lines(printable, magnetic_grid, gx, gy, plan.page_w_tiles, plan.page_h_tiles)
                     if mgrs_grid is not None:
                         draw_mgrs_lines(printable, mgrs_grid, gx, gy, plan.page_w_tiles, plan.page_h_tiles)
-                    draw_track_and_credits(printable, plan.document.segments, gx, gy, plan.page_w_tiles, plan.page_h_tiles,
-                                           scale_factor, page_margin_mm, magnetic_info)
-                    with Image.new('RGB', (TARGET_WIDTH, TARGET_HEIGHT), 'white') as page:
+                    reserved = draw_track_and_credits(printable, plan.document.segments, gx, gy, plan.page_w_tiles, plan.page_h_tiles,
+                                                      scale_factor, page_margin_mm, magnetic_info, paper=paper)
+                    with Image.new('RGB', page_size, 'white') as page:
                         with printable.getchannel('A') as alpha:
                             page.paste(printable, (margin_px, margin_px), mask=alpha)
                         if draw_latlon_grid:
-                            draw_frame_labels(page, labels, margin_px)
+                            draw_frame_labels(page, labels, margin_px, reserved)
                         page.save(page_path, format='JPEG', quality=95, subsampling=0)
                 # Copy the JPEG to disk-backed PDF streams after closing all raster buffers.
                 packer.add(page_path)
@@ -509,12 +525,13 @@ def generate_pdf(*args, **kwargs):
 
 
 def main(argv=None):
-    parser = argparse.ArgumentParser(description='GPXから国土地理院地図のA4横PDFを作成します。')
+    parser = argparse.ArgumentParser(description='GPXから国土地理院地図の横向きPDFを作成します。')
     parser.add_argument('-i', '--input', required=True, help='入力GPXファイル')
     parser.add_argument('-o', '--output', default='output.pdf', help='出力PDFファイル（自動分割時は同名の.zip）')
     parser.add_argument('-s', '--scale', type=float, default=1.0, help='縮尺パラメータ（0.1〜2.0、1.0で1:25,000）')
     parser.add_argument('-m', '--margin', type=float, default=0.5, help='ページ間の重なり（0〜1タイル）')
     parser.add_argument('-t', '--type', choices=['std', 'pale', 'seamlessphoto'], default='std')
+    parser.add_argument('--paper', choices=PAPER_MM, default='A4', help='用紙サイズ（横向き、B5はJIS）')
     parser.add_argument('--page-margin', type=float, default=5.0, help='四辺の余白（0〜20mm）')
     magnetic_flags = parser.add_mutually_exclusive_group()
     magnetic_flags.add_argument('--draw-magnetic-north', dest='draw_magnetic_north', action='store_true', help='磁北線を表示する（デフォルト）')
@@ -535,7 +552,7 @@ def main(argv=None):
             data = source.read(DEFAULT_LIMITS.input_bytes + 1)
         with generate_output(data, args.type, args.scale, args.margin, args.page_margin,
                              args.draw_magnetic_north, magnetic_spacing_m=args.magnetic_spacing,
-                             draw_latlon_grid=args.draw_latlon_grid, draw_mgrs_grid=args.draw_mgrs_grid, mgrs_spacing_m=args.mgrs_spacing,
+                             paper=args.paper, draw_latlon_grid=args.draw_latlon_grid, draw_mgrs_grid=args.draw_mgrs_grid, mgrs_spacing_m=args.mgrs_spacing,
                              cache_dir=args.cache_dir) as result:
             output = Path(args.output)
             if result.is_zip:
