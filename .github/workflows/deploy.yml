@@ -34,6 +34,7 @@ jobs:
       - run: python scripts/check_browser.py
       - run: python scripts/check_browser.py --mgrs
       - run: python scripts/check_browser.py --latlon
+      - run: python scripts/check_browser.py --latlon --b5
       - run: python scripts/check_browser.py --split --base-path maps
       - uses: actions/upload-artifact@v4
         if: always()

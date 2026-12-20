@@ -18,6 +18,22 @@ def gpx(body):
 
 
 class PlanningTests(unittest.TestCase):
+    def test_paper_geometry_and_centering(self):
+        data = (FIXTURES / 'staggered.gpx').read_bytes()
+        a4 = plan_pdf(data)
+        self.assertEqual(a4, plan_pdf(data, paper='A4'))
+        b5 = plan_pdf(data, paper='B5')
+        self.assertEqual((a4.page_count, b5.page_count), (2, 4))
+        self.assertAlmostEqual(b5.page_w_tiles / a4.page_w_tiles, 247 / 287)
+        self.assertAlmostEqual(b5.page_h_tiles / a4.page_h_tiles, 172 / 200)
+        with patch('map_plan._center_rows', side_effect=lambda segments, grids, *args: grids):
+            self.assertEqual(plan_pdf(data, paper='B5').page_count, b5.page_count)
+        with self.assertRaises(GPX2MapError):
+            plan_pdf(data, paper='B4')
+        from gpx2map import generate_output
+        with self.assertRaises(GPX2MapError):
+            generate_output(data, plan=a4, paper='B5')
+
     def test_staggered_rows_keep_count_scale_and_shared_route(self):
         data = (FIXTURES / 'staggered.gpx').read_bytes()
         for overlap in (0, .25, .5, 1):
